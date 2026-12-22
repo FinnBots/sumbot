@@ -108,6 +108,10 @@
   .controls.mathpad{gap:10px;flex-wrap:nowrap;justify-content:space-between}
   .mathpad .ctl{font-size:14px;letter-spacing:.5px;min-width:96px;height:46px;padding:0 14px;border-radius:999px}
   .mathpad .ctl.go{background:var(--electric);color:#fff}
+  .controls.runlen{gap:10px;justify-content:center;flex-wrap:nowrap} .runlen .ctl{font-size:13px;height:44px;min-width:120px;padding:0 14px;border-radius:999px;border:2px solid var(--electric)} .runlen .ctl.on{background:var(--electric);color:#fff}
+  body.mode-paid .controls.runlen{display:none!important}
+  /* a phone on its side has no room for a second row: it keeps the length chosen upright */
+  @media (orientation:landscape) and (max-height:560px){ .controls.runlen{display:none!important} }
   /* ===== ORIENTATION-AWARE PLAY AREA (JS adds body.is-portrait / .is-landscape from the canvas aspect) =====
      LANDSCAPE games are width-bound → the 1400px .wrap already grows them; nothing extra needed.
      PORTRAIT games are height-bound → the ONLY way to enlarge the canvas is to reclaim vertical chrome,
@@ -1223,6 +1227,10 @@ body:not(.mode-paid) .app .facts{ display:block !important; }
       <button class="ctl" id="btnReset" type="button" aria-label="Put every number back">RESET</button>
       <button class="ctl go" id="btnLock" type="button" aria-label="Stop the clock and score your closest number">✓ LOCK IN</button>
     </div>
+    <div class="controls runlen" role="group" aria-label="Run length">
+      <button class="ctl" id="rdFive" type="button" aria-pressed="true" aria-label="New run of five rounds">5 ROUNDS</button>
+      <button class="ctl" id="rdTen" type="button" aria-pressed="false" aria-label="New run of ten rounds">10 ROUNDS</button>
+    </div>
 
     <footer class="foot">
       <div class="tag">a FinnBots game</div>
@@ -1243,7 +1251,7 @@ body:not(.mode-paid) .app .facts{ display:block !important; }
         <li><b>Tap a number, tap + − × or ÷, tap another number.</b> The answer becomes a new number you can use again. Each number is used once, and you don't have to use them all.</li>
         <li>Bots only make <b>whole numbers above zero</b>: no fractions, nothing below zero. Every target <b>can</b> be hit exactly — after each round SUMBOT shows you its way.</li>
         <li>Hit it exactly for <b>100</b> plus <b>2 for every second left</b>. Within 5 scores <b>70</b>, within 10 scores <b>50</b> — only numbers you make count. <b>✓ LOCK IN</b> stops the clock early. Keyboard: 1–6 pick, + − * / join, Backspace undoes, Enter locks in.</li>
-        <li>Ten rounds, from small numbers up to the big four. A round with no points is a <b>miss</b>, and three misses end the run.</li>
+        <li>A free run is <b>5 rounds</b>, or press <b>10 ROUNDS</b> for the long one. Paid runs are always ten. A round with no points is a <b>miss</b>, and three misses end the run.</li>
         <li>Your points rank on the leaderboard, and today's ten rounds are the same for everyone.</li>
       </ul>
       <p class="safe">Free play never touches a wallet, never asks for a seed phrase, and never moves a Bot.</p>
@@ -1328,6 +1336,10 @@ const ROUNDS = [
   { name:'THREE BIG', large:3, small:3, lo:101, hi:999, ms:30000 },
   { name:'BIG FOUR',  large:4, small:2, lo:101, hi:999, ms:30000 },
 ];
+/* the SHORT run (22 Dec 2026: nobody finished ten rounds that week): five of the ten, still gentle to big. FREE only:
+   a paid run is always all ten. Its deals are the full run's own deals for those rounds. */
+const FULL_PLAN = ROUNDS.map((_,k)=>k), QUICK_PLAN = [0, 2, 4, 6, 9];
+const roundOf = s => ROUNDS[s.plan[Math.min(s.level, s.plan.length-1)]];
 const OPS = ['+', '-', '×', '÷'];
 const RUN = { w:600, h:780, top:64 };
 
@@ -1384,19 +1396,19 @@ function dealRound(seed, k){
 }
 
 /* ---- RUN STATE ------------------------------------------------------------ */
-function newRun(){
+function newRun(quick){
   /* the ONLY Math.random draw of a run; each round gets its own seed from it */
   const seed=Math.floor(Math.random()*4294967296)>>>0, r=rng32(seed);
   const seeds=[]; for (let k=0;k<ROUNDS.length;k++) seeds.push(Math.floor(r()*4294967296)>>>0);
-  return { phase:'play', beat:'', beatT:0, dealt:false, level:0, seed, seeds,
+  return { phase:'play', beat:'', beatT:0, dealt:false, level:0, quick:!!quick, plan:quick ? QUICK_PLAN : FULL_PLAN, seed, seeds,
     deal:null, tiles:[], kind:[], history:[], made:[], best:null, target:0, roundLeft:ROUNDS[0].ms,
     misses:0, timeMs:0, score:0, exact:0, rounds:0, steps:0, results:[], flash:null, lastMade:null, msg:'', msgT:0, won:false, lives:1 };
 }
 /* a round is dealt when its turn comes */
 function prepareRound(s){
-  let k=0, d=null; while (!d && k<8){ d=dealRound((s.seeds[s.level]+k*0x9E3779B9)>>>0, s.level); k++; }
-  s.deal=d; s.target=d.target; s.tiles=d.tiles.slice(); s.kind=d.tiles.map(v=>LARGE.includes(v) && ROUNDS[s.level].large ? 'large' : 'small');
-  s.history=[]; s.made=[]; s.best=null; s.roundLeft=ROUNDS[s.level].ms; s.flash=null; s.lastMade=null; s.dealt=true;
+  let k=0, d=null; while (!d && k<8){ d=dealRound((s.seeds[s.plan[s.level]]+k*0x9E3779B9)>>>0, s.plan[s.level]); k++; }
+  s.deal=d; s.target=d.target; s.tiles=d.tiles.slice(); s.kind=d.tiles.map(v=>LARGE.includes(v) && roundOf(s).large ? 'large' : 'small');
+  s.history=[]; s.made=[]; s.best=null; s.roundLeft=roundOf(s).ms; s.flash=null; s.lastMade=null; s.dealt=true;
 }
 function say(s, m, ms){ s.msg=m; s.msgT=ms||1800; }
 const inRound = s => s.phase==='play' && s.dealt && s.beat==='';
@@ -1441,7 +1453,7 @@ function stepGame(s, dtMs){
   if (s.beat==='clear'){
     s.beatT -= dtMs;
     if (s.beatT<=0){
-      if (s.misses<MAX_MISSES && s.level<ROUNDS.length-1){ s.level++; s.beat=''; prepareRound(s); ev.round=true; }
+      if (s.misses<MAX_MISSES && s.level<s.plan.length-1){ s.level++; s.beat=''; prepareRound(s); ev.round=true; }
       else { s.beat=''; s.won = s.misses<MAX_MISSES; s.phase = s.won ? 'won' : 'dead'; ev.over=true; }
     }
     return ev;
@@ -1456,18 +1468,18 @@ function stepGame(s, dtMs){
    NEVER a target or a tile. Everyone plays the same run today, so an answer on the card would spoil it.
    shareSecrets() is what must never appear; verify-share-result.js holds the card to it. */
 function shareResult(s){
-  const sq=[]; for (let k=0;k<ROUNDS.length;k++){ const r=s.results[k];
+  const sq=[]; for (let k=0;k<s.plan.length;k++){ const r=s.results[k];
     sq.push(!r ? '\u2B1C' : r.diff===0 ? '\u{1F7E9}' : r.base>0 ? '\u{1F7E8}' : '\u{1F7E5}'); }
-  return { lines:[ s.rounds+' of '+ROUNDS.length+' rounds · '+String(s.score).replace(/\B(?=(\d{3})+(?!\d))/g, ',')+' points', sq.join(''), 'exact: '+s.exact+' · misses: '+s.misses ] };
+  return { lines:[ s.rounds+' of '+s.plan.length+' rounds · '+String(s.score).replace(/\B(?=(\d{3})+(?!\d))/g, ',')+' points', sq.join(''), 'exact: '+s.exact+' · misses: '+s.misses ] };
 }
 /* the targets and tiles of every round played (a number that is also a count or the score on the card is not a leak of anything) */
-const shareSecrets = s => { const card=new Set([String(s.score), String(s.rounds), String(s.exact), String(s.misses), String(ROUNDS.length)]);
+const shareSecrets = s => { const card=new Set([String(s.score), String(s.rounds), String(s.exact), String(s.misses), String(s.plan.length)]);
   return [...new Set(s.results.flatMap(r=>[r.target]).concat(s.deal ? s.deal.tiles.concat([s.deal.target]) : []).map(String))].filter(x=>!card.has(x)); };
 
 /* ---- headless export for the gates (skip DOM under Node) ------------------ */
 const HEADLESS = (typeof document === 'undefined');
 if(HEADLESS){
-  module.exports = { CFG, RUN, ROUNDS, LEVELS:ROUNDS, LARGE, SMALL, OPS, EXACT_PTS, NEAR5_PTS, NEAR10_PTS, SEC_PTS, MAX_MISSES, CLEAR_MS,
+  module.exports = { CFG, RUN, ROUNDS, QUICK_PLAN, LEVELS:ROUNDS, LARGE, SMALL, OPS, EXACT_PTS, NEAR5_PTS, NEAR10_PTS, SEC_PTS, MAX_MISSES, CLEAR_MS,
     newRun, stepGame, combine, undo, resetTiles, lockIn, next, dealRound, solveShortest, apply, pointsFor, rng32, shareResult, shareSecrets };
 }
 
@@ -1479,7 +1491,8 @@ if(!HEADLESS){
   const SS=2; cv.width=RUN.w*SS; cv.height=RUN.h*SS; ctx.setTransform(SS,0,0,SS,0,0);
   const reduce=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   /* EVERY fresh run is dealt from today's seed (the seed layer is in <head>) */
-  function freshRun(){ try{ if(window.FB_SEED) window.FB_SEED.reseed(); }catch(e){} return newRun(); }
+  let quick=true, paidRun=false; try{ quick=localStorage.getItem('sumbot-quick')!=='0'; }catch(e){}
+  function freshRun(full){ try{ if(window.FB_SEED) window.FB_SEED.reseed(); }catch(e){} return newRun(quick && !full); }
   let s=freshRun(), active=true, prevPhase='play';
   const ui = { a:-1, op:'' };
 
@@ -1517,9 +1530,13 @@ if(!HEADLESS){
   function resetUi(){ ui.a=-1; ui.op=''; }
   function restart(){ s=freshRun(); resetUi(); active=true; prevPhase='play'; overO.classList.remove('show'); paidO.classList.remove('show'); }
   document.getElementById('restartBtn').onclick=restart;
+  const lenBtns=['rdFive','rdTen'].map(k=>document.getElementById(k));
+  function syncLen(){ lenBtns.forEach((b,k)=>{ if(b){ const on=s.quick===(k===0); b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); } }); }
+  lenBtns.forEach((b,k)=>{ if(b) b.addEventListener('click', ()=>{ if(paidRun) return; quick=k===0; try{ localStorage.setItem('sumbot-quick', quick?'1':'0'); }catch(e){} restart(); syncLen(); }); });
+  syncLen();
   function pad(n,w){ return String(n).padStart(w,'0'); }
   function mmss(ms){ const t=Math.max(0,Math.ceil(ms/1000)); return Math.floor(t/60)+':'+pad(t%60,2); }
-  function verdict(){ if (s.won) return s.exact===ROUNDS.length ? 'TEN OUT OF TEN — EVERY TARGET HIT' : 'ALL TEN ROUNDS DONE';
+  function verdict(){ if (s.won) return s.exact===s.plan.length ? (s.quick ? 'FIVE OUT OF FIVE' : 'TEN OUT OF TEN')+' — EVERY TARGET HIT' : 'ALL '+(s.quick ? 'FIVE' : 'TEN')+' ROUNDS DONE';
     const r=s.results[s.results.length-1]; return 'THREE MISSES — OUT ON ROUND '+(r ? r.level+1 : 1); }
   function showOver(){ window.FB_OUTRO = { won:s.won };
     const card=document.getElementById('overCard'); card.classList.toggle('win', s.won);
@@ -1558,9 +1575,9 @@ if(!HEADLESS){
     ctx.textAlign='left'; ctx.textBaseline='alphabetic'; ctx.fillStyle=C.muted; ctx.font='600 12px '+F;
     ctx.fillText('YOU · SCORE', 66, 25); ctx.fillStyle='#fff'; ctx.font='28px '+PX; ctx.fillText(String(s.score), 66, 52);
     hostBot(RUN.w-58,10,46,C.host);
-    const lv=Math.min(s.level,ROUNDS.length-1);
-    ctx.textAlign='right'; ctx.fillStyle=C.muted; ctx.font='600 12px '+F; ctx.fillText('ROUND '+(lv+1)+' OF '+ROUNDS.length, RUN.w-66, 25);
-    ctx.fillStyle='#fff'; ctx.font='24px '+PX; ctx.fillText(ROUNDS[lv].name, RUN.w-66, 52);
+    const lv=Math.min(s.level,s.plan.length-1);
+    ctx.textAlign='right'; ctx.fillStyle=C.muted; ctx.font='600 12px '+F; ctx.fillText('ROUND '+(lv+1)+' OF '+s.plan.length, RUN.w-66, 25);
+    ctx.fillStyle='#fff'; ctx.font='24px '+PX; ctx.fillText(roundOf(s).name, RUN.w-66, 52);
     /* misses: three slots */
     ctx.textAlign='center';
     for (let k=0;k<MAX_MISSES;k++){ const x=RUN.w/2-24+k*24, y=32; ctx.strokeStyle = k<s.misses ? C.bad : '#4a5868'; ctx.lineWidth=3;
@@ -1574,7 +1591,7 @@ if(!HEADLESS){
     ctx.textAlign='center'; ctx.textBaseline='alphabetic'; ctx.fillStyle=C.muted; ctx.font='600 13px '+F; ctx.fillText('MAKE THIS NUMBER', RUN.w/2, y+28);
     ctx.fillStyle='#fff'; ctx.font='86px '+PX; ctx.fillText(String(s.target), RUN.w/2, y+104);
     /* the clock: a bar that drains, red in the last ten seconds */
-    const f=Math.max(0, s.roundLeft/ROUNDS[s.level].ms), low=s.roundLeft<10000;
+    const f=Math.max(0, s.roundLeft/roundOf(s).ms), low=s.roundLeft<10000;
     ctx.fillStyle='#24323f'; rr(x+24,y+122,w-48,12,6); ctx.fill();
     ctx.fillStyle= low ? '#ff7a6b' : C.made; rr(x+24,y+122,Math.max(6,(w-48)*f),12,6); ctx.fill();
     ctx.fillStyle= low ? '#ff7a6b' : '#fff'; ctx.font='20px '+PX; ctx.textAlign='right'; ctx.fillText(mmss(s.roundLeft), x+w-16, y+28);
@@ -1607,8 +1624,8 @@ if(!HEADLESS){
     const last=s.made.slice(-2); ctx.font='600 13px '+F; ctx.fillStyle='#8fa0b3';
     last.forEach((m,k)=>ctx.fillText(m.a+' '+(m.op==='-'?'−':m.op)+' '+m.b+' = '+m.r, RUN.w/2, OPB.y0+OPB.h+82+k*18));
   }
-  function drawLadder(){ const y=RUN.h-22, w=(RUN.w-40)/ROUNDS.length;
-    ROUNDS.forEach((R,k)=>{ const cx=20+w*k+w/2, r=s.results.find(x=>x.level===k), cur=k===s.level && s.phase==='play' && !r;
+  function drawLadder(){ const y=RUN.h-22, w=(RUN.w-40)/s.plan.length;
+    s.plan.forEach((R,k)=>{ const cx=20+w*k+w/2, r=s.results.find(x=>x.level===k), cur=k===s.level && s.phase==='play' && !r;
       ctx.fillStyle = r ? (r.diff===0 ? C.made : r.base ? C.amber : '#ff8f8f') : cur ? '#fff' : '#3b4a5a';
       ctx.beginPath(); ctx.arc(cx, y-12, cur?8:6, 0, 7); ctx.fill();
       ctx.font='600 10px '+F; ctx.textAlign='center'; ctx.textBaseline='alphabetic'; ctx.fillText(r ? (r.pts ? '+'+r.pts : '0') : String(k+1), cx, y+8); }); }
@@ -1626,7 +1643,7 @@ if(!HEADLESS){
     const steps=r.way.map(m=>m.a+' '+(m.op==='-'?'−':m.op)+' '+m.b+' = '+m.r);
     steps.forEach((t,k)=>ctx.fillText(t, RUN.w/2, y0+202+k*22));
     ctx.fillStyle='#fff'; ctx.font='20px '+PX;
-    const more = s.misses<MAX_MISSES && r.level<ROUNDS.length-1;
+    const more = s.misses<MAX_MISSES && r.level<s.plan.length-1;
     ctx.fillText((more ? 'NEXT ROUND IN ' : 'RESULTS IN ')+Math.ceil(Math.max(0,s.beatT)/1000)+'  ·  TAP TO GO ON', RUN.w/2, y0+312); }
   function drawMsg(){ const m=s.msg; ctx.font='600 15px '+F; const w=Math.min(RUN.w-24, ctx.measureText(m).width+28), x=(RUN.w-w)/2, y=SLOT.y0-40;
     ctx.fillStyle='#5a2a2a'; rr(x,y,w,30,15); ctx.fill(); ctx.fillStyle='#fff'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText(m, RUN.w/2, y+15, RUN.w-40); }
@@ -1674,9 +1691,9 @@ if(!HEADLESS){
     const b=document.getElementById(id); if (b) b.addEventListener('click', ()=>act(name)); }
 
   // ---- engine contract (Paid layer arms/observes a run) ----
-  function startRun(){ s=freshRun(); resetUi(); active=true; prevPhase='play'; rulesO.classList.remove('show'); overO.classList.remove('show'); paidO.classList.remove('show'); }
-  function idleForPaid(){ s=freshRun(); resetUi(); active=false; }
-  function resumeFree(){ s=freshRun(); resetUi(); active=true; prevPhase='play'; overO.classList.remove('show'); }
+  function startRun(){ paidRun=true; s=freshRun(true); syncLen(); resetUi(); active=true; prevPhase='play'; rulesO.classList.remove('show'); overO.classList.remove('show'); paidO.classList.remove('show'); }
+  function idleForPaid(){ paidRun=true; s=freshRun(true); syncLen(); resetUi(); active=false; }
+  function resumeFree(){ paidRun=false; s=freshRun(); syncLen(); resetUi(); active=true; prevPhase='play'; overO.classList.remove('show'); }
   window.SUMBOTEngine = { start:startRun, idle:idleForPaid, resumeFree:resumeFree, state:()=>s, shareResult, shareSecrets };
   function endRun(){ active=false; syncHUD();
     /* exact + rounds + steps let the scanner check the score against the rules */
