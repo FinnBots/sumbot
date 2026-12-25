@@ -1532,7 +1532,7 @@ if(!HEADLESS){
   const reduce=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   /* EVERY fresh run is dealt from today's seed (the seed layer is in <head>) */
   let quick=true, paidRun=false; try{ quick=localStorage.getItem('sumbot-quick')!=='0'; }catch(e){}
-  function freshRun(full){ try{ if(window.FB_SEED) window.FB_SEED.reseed(); }catch(e){} return newRun(quick && !full); }
+  function freshRun(full){ try{ if(window.FB_SEED) window.FB_SEED.reseed(); }catch(e){} const paid=document.body.classList.contains('mode-paid'), r=newRun(quick && !full && !paid); if (paid) r.noHints=true; return r; }
   let s=freshRun(), active=true, prevPhase='play';
   const ui = { a:-1, op:'' };
 
