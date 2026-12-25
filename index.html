@@ -110,6 +110,7 @@
   .mathpad .ctl.go{background:var(--electric);color:#fff}
   .controls.runlen{gap:10px;justify-content:center;flex-wrap:nowrap} .runlen .ctl{font-size:13px;height:44px;min-width:120px;padding:0 14px;border-radius:999px;border:2px solid var(--electric)} .runlen .ctl.on{background:var(--electric);color:#fff}
   body.mode-paid .controls.runlen{display:none!important}
+  .mathpad .ctl:disabled{opacity:.35;cursor:default} .mathpad .ctl.on{background:var(--electric);color:#fff}
   /* a phone on its side has no room for a second row: it keeps the length chosen upright */
   @media (orientation:landscape) and (max-height:560px){ .controls.runlen{display:none!important} }
   /* ===== ORIENTATION-AWARE PLAY AREA (JS adds body.is-portrait / .is-landscape from the canvas aspect) =====
@@ -1243,6 +1244,7 @@ body:not(.mode-paid) .app .facts{ display:block !important; }
     <div class="controls mathpad" aria-label="Controls">
       <button class="ctl" id="btnUndo" type="button" aria-label="Undo the last step">↶ UNDO</button>
       <button class="ctl" id="btnReset" type="button" aria-label="Put every number back">RESET</button>
+      <button class="ctl" id="btnShow" type="button" disabled aria-label="Show me the next step, free play only, costs 20 points">SHOW ME</button>
       <button class="ctl go" id="btnLock" type="button" aria-label="Stop the clock and score your closest number">✓ LOCK IN</button>
     </div>
     <div class="controls runlen" role="group" aria-label="Run length">
@@ -1268,7 +1270,7 @@ body:not(.mode-paid) .app .facts{ display:block !important; }
         <li>You are <b>Bot 2969</b>. <b>SUMBOT</b> deals some numbers and a <b>target</b>. Make the target before the clock runs out.</li>
         <li><b>Tap a number, tap + − × or ÷, tap another number.</b> The answer becomes a new number you can use again. Each number is used once, and you don't have to use them all.</li>
         <li>Bots only make <b>whole numbers above zero</b>: no fractions, nothing below zero. Every target <b>can</b> be hit exactly — after each round SUMBOT shows you its way.</li>
-        <li>Hit it exactly for <b>100</b> plus <b>2 for every second left</b>. Within 5 scores <b>70</b>, within 10 scores <b>50</b> — only numbers you make count. <b>✓ LOCK IN</b> stops the clock early. Keyboard: 1–6 pick, + − * / join, Backspace undoes, Enter locks in.</li>
+        <li>Hit it exactly for <b>100</b> plus <b>2 for every second left</b>. Within 5 scores <b>70</b>, within 10 scores <b>50</b> — only numbers you make count. <b>✓ LOCK IN</b> stops the clock early. Stuck in free play? <b>SHOW ME</b> lights up the next step and costs 20 points. Keyboard: 1–6 pick, + − * / join, Backspace undoes, Enter locks in.</li>
         <li>A free run is <b>5 rounds</b>, or press <b>10 ROUNDS</b> for the long one. A round with no points is a <b>miss</b>, and three misses end the run.</li>
         <li>Paid runs are always ten rounds.</li>
         <li>Your points rank on the leaderboard. Everyone gets today's numbers, so you can race a friend.</li>
@@ -1341,6 +1343,8 @@ const SMALL = [1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10];  // two each of 1-10
 const EXACT_PTS = 100, NEAR5_PTS = 70, NEAR10_PTS = 50;     // the show's 10 / 7 / 5, x10
 const SEC_PTS = 2;          // + per whole second left, for an exact hit only
 const MAX_MISSES = 3;       // three rounds with no points end the run
+const SHOW_PTS = 20;        // free play: what each step SHOW ME gives costs, off that round's points (never below 0)
+const STUCK_MS = 20000;     // free play: after this long without a step, SHOW ME is pointed out
 const CLEAR_MS = 7000;      // the beat after a round: the result and SUMBOT's way (tap to skip)
 /* ten rounds: small tiles and two-digit targets first, the show's full deal last */
 const ROUNDS = [
@@ -1420,19 +1424,35 @@ function newRun(quick){
   const seed=Math.floor(Math.random()*4294967296)>>>0, r=rng32(seed);
   const seeds=[]; for (let k=0;k<ROUNDS.length;k++) seeds.push(Math.floor(r()*4294967296)>>>0);
   return { phase:'play', beat:'', beatT:0, dealt:false, level:0, quick:!!quick, plan:quick ? QUICK_PLAN : FULL_PLAN, seed, seeds,
-    deal:null, tiles:[], kind:[], history:[], made:[], best:null, target:0, roundLeft:ROUNDS[0].ms,
+    noHints:false, shown:0, show:null, stepAt:0, deal:null, tiles:[], kind:[], history:[], made:[], best:null, target:0, roundLeft:ROUNDS[0].ms,
     misses:0, timeMs:0, score:0, exact:0, rounds:0, steps:0, results:[], flash:null, lastMade:null, msg:'', msgT:0, won:false, lives:1 };
 }
 /* a round is dealt when its turn comes */
 function prepareRound(s){
   let k=0, d=null; while (!d && k<8){ d=dealRound((s.seeds[s.plan[s.level]]+k*0x9E3779B9)>>>0, s.plan[s.level]); k++; }
   s.deal=d; s.target=d.target; s.tiles=d.tiles.slice(); s.kind=d.tiles.map(v=>LARGE.includes(v) && roundOf(s).large ? 'large' : 'small');
-  s.history=[]; s.made=[]; s.best=null; s.roundLeft=roundOf(s).ms; s.flash=null; s.lastMade=null; s.dealt=true;
+  s.history=[]; s.made=[]; s.best=null; s.shown=0; s.show=null; s.stepAt=s.timeMs; s.roundLeft=roundOf(s).ms; s.flash=null; s.lastMade=null; s.dealt=true;
 }
 function say(s, m, ms){ s.msg=m; s.msgT=ms||1800; }
 const inRound = s => s.phase==='play' && s.dealt && s.beat==='';
 const away = (s, v) => Math.abs(v - s.target);
 function pointsFor(diff){ return diff===0 ? EXACT_PTS : diff<=5 ? NEAR5_PTS : diff<=10 ? NEAR10_PTS : 0; }
+
+/* THE GUIDE and SHOW ME (25 Dec 2026: nine players in a week, five gone inside 30 s, none finished a run). FREE PLAY ONLY; a paid
+   run sets noHints. nextStep: the next step of a shortest way from the numbers on the table NOW, as places: { a, op, b }, or null
+   when there is no way left from here. Round 1 is guided for everyone; from round 2 SHOW ME gives one step when asked. */
+function nextStep(s){
+  if (!inRound(s)) return null;
+  const w=solveShortest(s.tiles.filter(v=>v!=null), s.target); if (!w || !w.length) return null;
+  const a=s.tiles.indexOf(w[0].a), b=s.tiles.findIndex((v,k)=>k!==a && v===w[0].b);
+  return { a, op:w[0].op, b }; }
+const guided = s => inRound(s) && !s.noHints && s.level===0;
+const canHint = s => inRound(s) && !s.noHints && s.level>0;
+function hint(s){ if (!canHint(s) || s.show) return { ok:false };
+  let m=nextStep(s), back=false;
+  if (!m){ if (!s.history.length) return { ok:false }; resetTiles(s); back=true; m=nextStep(s); if (!m) return { ok:false, back }; }
+  s.show=m; s.shown++; return { ok:true, back, ...m }; }
+const stuck = s => canHint(s) && !s.show && s.timeMs-s.stepAt>STUCK_MS;
 
 /* ---- PLAYER ACTIONS (the browser half and the gates both call these) ------- */
 /* join tile a and tile b with op: the answer takes b's place, a's place empties */
@@ -1444,13 +1464,14 @@ function combine(s, a, op, b){
     return { ok:false, err: op==='÷' ? x+' ÷ '+y+' is not a whole number' : op==='-' ? 'Take the smaller from the bigger — no zero or below' : 'Not allowed' }; }
   s.history.push({ tiles:s.tiles.slice(), kind:s.kind.slice() });
   s.tiles[b]=r; s.kind[b]='made'; s.tiles[a]=null; s.kind[a]='';
+  s.show=null; s.stepAt=s.timeMs;
   s.steps++; s.made.push({ a:x, op, b:y, r }); s.lastMade={ i:b, t:s.timeMs };
   if (s.best===null || away(s, r)<away(s, s.best)) s.best=r;
   if (r===s.target){ endRound(s, 'exact'); return { ok:true, r, exact:true }; }
   return { ok:true, r };
 }
-function undo(s){ if (!inRound(s) || !s.history.length) return { ok:false }; const h=s.history.pop(); s.tiles=h.tiles; s.kind=h.kind; return { ok:true }; }
-function resetTiles(s){ if (!inRound(s) || !s.history.length) return { ok:false }; const h=s.history[0]; s.tiles=h.tiles; s.kind=h.kind; s.history=[]; return { ok:true }; }
+function undo(s){ if (!inRound(s) || !s.history.length) return { ok:false }; const h=s.history.pop(); s.show=null; s.tiles=h.tiles; s.kind=h.kind; return { ok:true }; }
+function resetTiles(s){ if (!inRound(s) || !s.history.length) return { ok:false }; const h=s.history[0]; s.show=null; s.tiles=h.tiles; s.kind=h.kind; s.history=[]; return { ok:true }; }
 /* stop the clock and score the closest number you have MADE this round */
 function lockIn(s){ if (!inRound(s)) return { ok:false }; endRound(s, 'locked'); return { ok:true }; }
 function next(s){ if (s.phase==='play' && s.beat==='clear'){ s.beatT=0; return { ok:true }; } return { ok:false }; }
@@ -1458,9 +1479,9 @@ function next(s){ if (s.phase==='play' && s.beat==='clear'){ s.beatT=0; return {
 /* ---- ROUND END: score the best made number; three empty rounds end the run ---- */
 function endRound(s, why){
   const diff = s.best===null ? null : away(s, s.best), base = diff===null ? 0 : pointsFor(diff);
-  const secs = diff===0 ? Math.floor(s.roundLeft/1000) : 0, pts = base + SEC_PTS*secs;
+  const secs = diff===0 ? Math.floor(s.roundLeft/1000) : 0, pts = Math.max(0, base + SEC_PTS*secs - SHOW_PTS*s.shown);
   s.score+=pts; s.rounds++; if (diff===0) s.exact++; if (!base) s.misses++;
-  s.results.push({ level:s.level, why, best:s.best, target:s.target, diff, base, secs, pts, way:s.deal.way });
+  s.results.push({ level:s.level, why, best:s.best, target:s.target, diff, base, secs, pts, shown:s.shown, way:s.deal.way });
   s.beat='clear'; s.beatT=CLEAR_MS;
 }
 function stepGame(s, dtMs){
@@ -1499,7 +1520,7 @@ const shareSecrets = s => { const card=new Set([String(s.score), String(s.rounds
 const HEADLESS = (typeof document === 'undefined');
 if(HEADLESS){
   module.exports = { CFG, RUN, ROUNDS, QUICK_PLAN, LEVELS:ROUNDS, LARGE, SMALL, OPS, EXACT_PTS, NEAR5_PTS, NEAR10_PTS, SEC_PTS, MAX_MISSES, CLEAR_MS,
-    newRun, stepGame, combine, undo, resetTiles, lockIn, next, dealRound, solveShortest, apply, pointsFor, rng32, shareResult, shareSecrets };
+    newRun, stepGame, combine, undo, resetTiles, lockIn, next, dealRound, solveShortest, nextStep, guided, canHint, hint, stuck, SHOW_PTS, STUCK_MS, apply, pointsFor, rng32, shareResult, shareSecrets };
 }
 
 /* ======================= DOM / RENDER / INPUT (browser) =================== */
@@ -1615,6 +1636,16 @@ if(!HEADLESS){
     ctx.fillStyle= low ? '#ff7a6b' : C.made; rr(x+24,y+122,Math.max(6,(w-48)*f),12,6); ctx.fill();
     ctx.fillStyle= low ? '#ff7a6b' : '#fff'; ctx.font='20px '+PX; ctx.textAlign='right'; ctx.fillText(mmss(s.roundLeft), x+w-16, y+28);
   }
+  /* what to press next: worked out once per table, never per frame. { tile } or { op } or { back:true } (no way left from here) */
+  let gKey='', gStep=null;
+  function pointAt(){ if (!s.dealt || s.beat!=='') return null;
+    let m=s.show;
+    if (!m){ if (!guided(s)) return null; const k=s.seed+'|'+s.tiles.join(','); if (k!==gKey){ gKey=k; gStep=nextStep(s); } m=gStep; if (!m) return { back:true }; }
+    let a=m.a, b=m.b; if ((m.op==='+'||m.op==='×') && ui.a===b){ a=m.b; b=m.a; }   /* either order is right */
+    if (ui.a!==a) return { tile: ui.a>=0 && ui.op ? ui.a : a };                       /* a wrong start: put it down first */
+    return ui.op===m.op ? { tile:b } : { op:m.op }; }
+  const pulse = ()=> reduce ? 1 : 0.7+0.3*Math.sin(performance.now()/180);
+  function glow(R){ ctx.save(); ctx.globalAlpha=pulse(); ctx.strokeStyle=C.amber; ctx.lineWidth=7; rr(R.x-5,R.y-5,R.w+10,R.h+10,20); ctx.stroke(); ctx.restore(); }
   function drawTiles(){
     for (let i=0;i<s.tiles.length;i++){ const R=slotRect(i), v=s.tiles[i];
       if (v==null){ ctx.strokeStyle='#33465c'; ctx.setLineDash([8,6]); ctx.lineWidth=2; rr(R.x+2,R.y+2,R.w-4,R.h-4,16); ctx.stroke(); ctx.setLineDash([]); continue; }
@@ -1626,16 +1657,19 @@ if(!HEADLESS){
       ctx.fillStyle=C.ink; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.font='700 '+(v>=1000?34:42)+'px '+F; ctx.fillText(String(v), R.x+R.w/2, R.y+R.h/2+2);
       ctx.font='600 11px '+F; ctx.fillStyle='rgba(29,23,34,.6)'; ctx.fillText(String(i+1), R.x+14, R.y+14); }
   }
-  function drawOps(){
-    OPS.forEach((op,k)=>{ const R=opRect(k), on=ui.op===op, live=ui.a>=0;
+  function drawOps(){ const pt=pointAt();
+    OPS.forEach((op,k)=>{ const R=opRect(k), on=ui.op===op, live=ui.a>=0 && !(pt && pt.op && pt.op!==op);
       ctx.globalAlpha = live ? 1 : 0.55;
       ctx.fillStyle = on ? C.sel : C.op; rr(R.x,R.y,R.w,R.h,16); ctx.fill();
       ctx.fillStyle='#fff'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.font='700 40px '+F; ctx.fillText(op==='-'?'−':op, R.x+R.w/2, R.y+R.h/2+2);
       ctx.globalAlpha=1; });
     /* the line under the ops: what to do next, and the best number made so far */
     ctx.textAlign='center'; ctx.textBaseline='alphabetic'; ctx.font='600 14px '+F; ctx.fillStyle=C.muted;
-    const hint = ui.a<0 ? 'Tap a number…' : !ui.op ? 'Now tap + − × or ÷' : 'Now tap another number';
-    ctx.fillText(hint, RUN.w/2, OPB.y0+OPB.h+28);
+    if (pt && pt.op) glow(opRect(OPS.indexOf(pt.op))); else if (pt && pt.tile>=0) glow(slotRect(pt.tile));
+    if (pt || stuck(s)){ ctx.fillStyle=C.amber; ctx.font='700 16px '+F; }
+    const line = pt ? (pt.back ? 'No way from here: press RESET and try again' : pt.op ? 'Now tap the glowing sign' : ui.a>=0 && ui.op ? (pt.tile===ui.a ? 'Not that one: tap it to put it down' : 'Now tap the glowing number') : 'Tap the glowing number')
+      : stuck(s) ? 'Stuck? Press SHOW ME and the next step lights up' : ui.a<0 ? 'Tap a number…' : !ui.op ? 'Now tap + − × or ÷' : 'Now tap another number';
+    ctx.fillText(line, RUN.w/2, OPB.y0+OPB.h+28);
     if (s.best!==null){ const d=Math.abs(s.best-s.target);
       ctx.fillStyle = d===0 ? C.made : d<=10 ? C.amber : '#fff'; ctx.font='600 16px '+F;
       ctx.fillText('BEST MADE: '+s.best+'  ('+(d===0?'exact!':d+' away · '+pointsFor(d)+' pts')+')', RUN.w/2, OPB.y0+OPB.h+56); }
@@ -1655,7 +1689,7 @@ if(!HEADLESS){
     ctx.fillStyle = r.diff===0 ? C.made : r.base ? C.amber : '#ff8f8f'; ctx.font='38px '+PX;
     ctx.fillText(r.diff===0 ? 'EXACT! '+r.target : r.base ? r.diff+' AWAY — '+r.best : (r.best===null ? 'NOTHING MADE' : 'TOO FAR — '+r.best), RUN.w/2, y0+56);
     ctx.fillStyle='#fff'; ctx.font='600 16px '+F;
-    ctx.fillText(r.diff===0 ? '+'+r.base+' for the target, +'+(SEC_PTS*r.secs)+' for '+r.secs+'s left' : r.base ? '+'+r.base+' points (within '+(r.diff<=5?5:10)+')' : 'No points — that is a miss ('+s.misses+' of '+MAX_MISSES+')', RUN.w/2, y0+92);
+    ctx.fillText(r.diff===0 ? '+'+r.base+' for the target, +'+(SEC_PTS*r.secs)+' for '+r.secs+'s left'+(r.shown?', −'+(SHOW_PTS*r.shown)+' shown':'') : r.base ? '+'+r.base+' points (within '+(r.diff<=5?5:10)+')' : 'No points — that is a miss ('+s.misses+' of '+MAX_MISSES+')', RUN.w/2, y0+92);
     hostBot(RUN.w/2-20, y0+112, 40, C.host);
     ctx.fillStyle=C.muted; ctx.font='600 13px '+F; ctx.fillText('SUMBOT’S WAY TO '+r.target+':', RUN.w/2, y0+176);
     ctx.fillStyle='#fff'; ctx.font='600 15px '+F;
@@ -1691,7 +1725,8 @@ if(!HEADLESS){
   function act(name){ if (inBeatNow()){ next(s); return; } if (!canAct()) return;
     if (name==='undo'){ if (undo(s).ok){ ui.a=-1; ui.op=''; blip(420,0.05); } }
     else if (name==='reset'){ if (resetTiles(s).ok){ ui.a=-1; ui.op=''; blip(380,0.08); } }
-    else if (name==='lock'){ lockIn(s); ui.a=-1; ui.op=''; blip(300,0.12); } }
+    else if (name==='show'){ const h=hint(s); if (h.ok){ ui.a=-1; ui.op=''; blip(700,0.12); if (h.back) say(s, 'Back to the start: this way works', 2200); } }
+    else if (name==='lock'){ if (s.best===null && !s.noHints){ say(s, 'Make a number first, then lock it in', 2000); return; } lockIn(s); ui.a=-1; ui.op=''; blip(300,0.12); } }
   cv.addEventListener('pointerdown', e=>{ e.preventDefault(); if (inBeatNow()){ next(s); return; }
     if (!canAct()) return; const p=toGame(e);
     for (let i=0;i<s.tiles.length;i++) if (inR(p, slotRect(i))){ pickTile(i); return; }
@@ -1706,12 +1741,17 @@ if(!HEADLESS){
     if (e.key==='Backspace'){ act('undo'); e.preventDefault(); return; }
     if (e.key==='Enter'){ act('lock'); e.preventDefault(); return; }
   });
-  for (const [id,name] of [['btnUndo','undo'],['btnReset','reset'],['btnLock','lock']]){
+  for (const [id,name] of [['btnUndo','undo'],['btnReset','reset'],['btnLock','lock'],['btnShow','show']]){
     const b=document.getElementById(id); if (b) b.addEventListener('click', ()=>act(name)); }
 
+  const bh=document.getElementById('btnShow');
+  function syncShow(){ if (!bh) return; const on=active && canHint(s), lit=on && stuck(s);
+    if (bh.disabled===on) bh.disabled=!on;
+    if (bh.classList.contains('on')!==lit) bh.classList.toggle('on', lit); }
+
   // ---- engine contract (Paid layer arms/observes a run) ----
-  function startRun(){ paidRun=true; s=freshRun(true); syncLen(); resetUi(); active=true; prevPhase='play'; rulesO.classList.remove('show'); overO.classList.remove('show'); paidO.classList.remove('show'); }
-  function idleForPaid(){ paidRun=true; s=freshRun(true); syncLen(); resetUi(); active=false; }
+  function startRun(){ paidRun=true; s=freshRun(true); s.noHints=true; syncLen(); resetUi(); active=true; prevPhase='play'; rulesO.classList.remove('show'); overO.classList.remove('show'); paidO.classList.remove('show'); }
+  function idleForPaid(){ paidRun=true; s=freshRun(true); s.noHints=true; syncLen(); resetUi(); active=false; }
   function resumeFree(){ paidRun=false; s=freshRun(); syncLen(); resetUi(); active=true; prevPhase='play'; overO.classList.remove('show'); }
   window.SUMBOTEngine = { start:startRun, idle:idleForPaid, resumeFree:resumeFree, state:()=>s, shareResult, shareSecrets };
   function endRun(){ active=false; syncHUD();
@@ -1729,7 +1769,7 @@ if(!HEADLESS){
         if(ev.round){ blip(660,0.12); ui.a=-1; ui.op=''; } if(ev.roundEnd){ blip(200,0.2); ui.a=-1; ui.op=''; } if(ev.over) blip(150,0.2); guard++; }
     } else { acc=0; }
     if(s.phase!=='play' && prevPhase==='play' && (s.phase==='dead'||s.phase==='won')) endRun();
-    prevPhase=s.phase; syncHUD(); draw(); requestAnimationFrame(frame);
+    prevPhase=s.phase; syncHUD(); syncShow(); draw(); requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
 
